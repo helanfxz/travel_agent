@@ -5,6 +5,18 @@ from pydantic import BaseModel, Field, field_validator
 from datetime import date
 
 
+##新增##
+class CriticOutput(BaseModel):
+    """Critic Agent 的结构化打分输出"""
+    geo_score: int = Field(..., description="地理合理性 0-10")
+    budget_score: int = Field(..., description="常识与预算匹配度 0-10")
+    preference_score: int = Field(..., description="偏好满足度 0-10")
+    critique: str = Field(..., description="具体问题描述")
+    should_revise: bool = Field(default=False, description="是否需要重做")
+    revision_focus: Optional[str] = Field(default=None, description="修改重点")
+
+
+
 # ============ 请求模型 ============
 
 class TripRequest(BaseModel):
@@ -161,7 +173,9 @@ class TripPlanResponse(BaseModel):
     success: bool = Field(..., description="是否成功")
     message: str = Field(default="", description="消息")
     data: Optional[TripPlan] = Field(default=None, description="旅行计划数据")
-
+    critic_scores: Optional[CriticOutput] = None
+    consumption_tier: Optional[str] = None
+    session_id: Optional[str] = Field(default=None, description="对话会话 ID")
 
 class POIInfo(BaseModel):
     """POI信息"""

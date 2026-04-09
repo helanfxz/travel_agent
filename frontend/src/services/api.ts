@@ -5,7 +5,7 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 300000, // 2分钟超时
+  timeout: 600000, // 超时时间设置长一点(5分钟)，因为大模型重跑可能需要时间
   headers: {
     'Content-Type': 'application/json'
   }
@@ -49,6 +49,22 @@ export async function generateTripPlan(formData: TripFormData): Promise<TripPlan
 }
 
 /**
+ * --- 新增：多轮精修旅行计划 ---
+ */
+export async function refineTrip(sessionId: string, message: string): Promise<TripPlanResponse> {
+  try {
+    const response = await apiClient.post<TripPlanResponse>('/api/trip/refine', {
+      session_id: sessionId,
+      message: message
+    })
+    return response.data
+  } catch (error: any) {
+    console.error('精修旅行计划失败:', error)
+    throw new Error(error.response?.data?.detail || error.message || '精修旅行计划失败')
+  }
+}
+
+/**
  * 健康检查
  */
 export async function healthCheck(): Promise<any> {
@@ -62,4 +78,3 @@ export async function healthCheck(): Promise<any> {
 }
 
 export default apiClient
-

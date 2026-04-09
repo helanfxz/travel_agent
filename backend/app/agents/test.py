@@ -1,9 +1,8 @@
-"""基于 LangGraph 的多智能体旅行规划系统 (全动态架构 + 原生轻量纠错版)"""
 
 import json
 import os
 from contextlib import AsyncExitStack
-from typing import Dict, Any, List, TypedDict, Literal,Optional
+from typing import Dict, Any, List, TypedDict, Literal, Optional
 from dotenv import load_dotenv
 
 from langgraph.graph import StateGraph, END
@@ -111,6 +110,8 @@ class TripGraphState(TypedDict):
     chat_history: List                                          # 累积的对话历史（BaseMessage 列表）
     spending_tier: Literal["经济型", "舒适型", "奢侈型"]        # 消费层级，可被 refine_agent 动态修改
     resume_from: str                                            # refine_agent 设置，告知路由器从哪个节点重跑
+    # --- 新增 Critic 评分记录 ---
+    critic_scores: Optional[dict]                               # 保存最新的质检总监打分
 
 class OptimizedQueries(BaseModel):
     """用于向量数据库检索的优化查询词列表"""
@@ -212,8 +213,6 @@ class GraphTripPlanner:
                 response = await current_llm.ainvoke(messages)
 
                 # 2. 🛡️ 核心防御：强行检查内容是否存在
-                # 如果 API 返回了 null choices，LangChain 有时不会在 ainvoke 报错，
-                # 而是生成一个没有 content 属性，或者 content 为空字符串的假对象。
                 if not response or not hasattr(response, 'content') or not response.content:
                     raise ValueError(f"API 返回了空内容 (可能是 choices 字段缺失或被风控拦截)")
 
@@ -221,7 +220,7 @@ class GraphTripPlanner:
                 return response
 
             except Exception as e:
-                # 捕获异常（无论是 ainvoke 底层抛出的，还是我们上面主动 raise 的）
+                # 捕获异常
                 print(f"   ⚠️ 模型 [{model_name}] 异常: {str(e)}")
                 last_error = e
 
@@ -269,7 +268,6 @@ class GraphTripPlanner:
         return workflow.compile(checkpointer=self.checkpointer)
 
     # ---------------- 节点执行逻辑 ----------------
-    #新增 RAG 检索节点
     from langchain_core.messages import SystemMessage, HumanMessage
 
     async def _node_knowledge_retrieval(self, state: TripGraphState):
@@ -280,17 +278,14 @@ class GraphTripPlanner:
         prefs = getattr(request_obj, 'preferences', [])
         free_text = getattr(request_obj, 'free_text_input', '')
         user_id = state.get('user_id', 'default_guest')  # 获取当前用户ID
-        # 1. 唤醒情景记忆 (Episodic Memory)
-        # ==========================================
+        # 1. 唤醒情景记忆
         current_intent = f"去 {city}，偏好：{prefs}，要求：{free_text}"
-        # 传入 user_id，确保只捞取本人的历史记录
         historical_lessons = self.episodic_memory.recall_lessons(user_id, current_intent)
         print(f"   🧠 唤醒用户历史教训:\n{historical_lessons}")
-        # 1. 自动生成严苛的 JSON 格式要求
+
         parser = PydanticOutputParser(pydantic_object=OptimizedQueries)
         format_instructions = parser.get_format_instructions()
 
-        # 2. 构造包含格式说明的 Prompt
         rewrite_prompt = f"""你是一个高级旅游知识库检索优化专家。
     用户的原始需求如下：
     - 目的地：{city}
@@ -308,7 +303,6 @@ class GraphTripPlanner:
     """
 
         try:
-            # 3. 使用基础调用，并利用你的提取函数清洗输出
             response = await self.base_llm.ainvoke([SystemMessage(content=rewrite_prompt)])
             clean_json_str = self._extract_json_str(response.content)
             optimized_result = parser.parse(clean_json_str)
@@ -319,7 +313,6 @@ class GraphTripPlanner:
             print(f"   ⚠️ 查询重写解析失败，退回基础查询: {e}")
             search_queries = [f"{city} 旅游攻略 避坑指南 {prefs} {free_text}"]
 
-        # 4. 多路检索
         all_knowledge_chunks = []
         for q in search_queries:
             chunk = self.semantic_memory.search_knowledge(q, k=2)
@@ -344,11 +337,10 @@ class GraphTripPlanner:
         historical_lessons = state.get('historical_lessons', '暂无历史信息')
         revision_notes = state.get("revision_notes", "")
         spending_tier = state.get('spending_tier', '舒适型')
-        # 1. 初始化解析器
+
         parser = PydanticOutputParser(pydantic_object=SelectedPOIs)
         format_instructions = parser.get_format_instructions()
 
-        # 2. 注入格式说明的 Prompt
         sys_prompt = f"""你是一位极其挑剔且贴心的目的地选品专家。
 你的唯一任务是：根据用户的明确偏好和本地专家的私有攻略，为用户挑选出具体的景点、餐厅和酒店名称,根据历史信息检查是否符合用户特征。
 
@@ -378,7 +370,6 @@ class GraphTripPlanner:
 """
 
         try:
-            # 3. 基础调用与清洗
             response = await self.base_llm.ainvoke([SystemMessage(content=sys_prompt)])
             clean_json_str = self._extract_json_str(response.content)
             result = parser.parse(clean_json_str)
@@ -434,21 +425,29 @@ class GraphTripPlanner:
 
             print(f"   📊 审计评分 — 地理:{critic.geo_score} 层级:{critic.tier_score} 偏好:{critic.preference_score}")
 
+            # --- 新增：把打分转为字典存入状态机 ---
+            critic_dict = critic.model_dump() if hasattr(critic, 'model_dump') else critic.dict()
+
             if critic.should_revise:
                 print(f"   ❌ 质检不合格，打回重做。问题：{critic.revision_focus}")
                 return {
                     "revision_notes": critic.revision_focus,
-                    "revision_count": current_count + 1
+                    "revision_count": current_count + 1,
+                    "critic_scores": critic_dict
                 }
             else:
                 print("   ✅ 质检通过！")
-                return {"revision_notes": "", "revision_count": current_count + 1}
+                return {
+                    "revision_notes": "",
+                    "revision_count": current_count + 1,
+                    "critic_scores": critic_dict
+                }
 
         except Exception as e:
             print(f"   ⚠️ 质检解析失败，强制放行: {e}")
             return {"revision_notes": "", "revision_count": current_count + 1}
 
-    import asyncio  # 别忘了在文件顶部引入
+    import asyncio
 
     async def _node_gather_info(self, state: TripGraphState) -> dict:
         """MCP 节点：根据选品专家敲定的具体地点，获取精确地理坐标与天气"""
@@ -481,9 +480,6 @@ class GraphTripPlanner:
             messages = [HumanMessage(content=mcp_prompt)]
             llm_with_tools = self.base_llm.bind_tools(_dynamic_openai_tools)
 
-            # ==========================================
-            # 💡 核心升级：多轮对话循环 (最多允许大模型折腾 3 次)
-            # ==========================================
             max_iterations = 3
             mcp_data = ""
 
@@ -492,7 +488,6 @@ class GraphTripPlanner:
                 response = await llm_with_tools.ainvoke(messages)
                 messages.append(response)
 
-                # 如果大模型不再下发工具指令了，说明它认为任务完成了！
                 if not response.tool_calls:
                     print("   ✅ 大模型认为情报收集完毕，直接给出了最终总结！")
                     mcp_data = response.content
@@ -507,12 +502,10 @@ class GraphTripPlanner:
 
                     print(f"      -> 执行: {t_name}, 参数: {t_args}")
 
-                    # 真正向 MCP 发起请求
                     mcp_result = await _mcp_session.call_tool(t_name, t_args)
-                    print(f"执行结果: {str(mcp_result.content)}")
+                    #print(f"执行结果: {str(mcp_result.content)}")
                     if getattr(mcp_result, 'isError', False):
                         error_detail = str(mcp_result.content)
-                        # 高亮打印红色报错，方便你在控制台一眼看到
                         print(f"      ❌ [高德API拒接] 工具 {t_name} 返回错误: {error_detail}")
                         result_content = f"查询失败，原因：{error_detail}。请尝试精简查询词或更换方案。"
                     else:
@@ -524,13 +517,10 @@ class GraphTripPlanner:
                     )
                     messages.append(tool_msg)
 
-                    # 💡 核心防御：每次调完 API 强制睡眠 0.5 秒，完美绕过高德的 QPS 并发限制！
                     await asyncio.sleep(0.5)
 
             else:
-                # 如果 for 循环跑满了 3 次都没 break，说明可能陷入了死循环
                 print("   ⚠️ 达到最大工具重试次数(3次)，强制终止收集。")
-                # 强行让大模型做最后一次无工具的总结
                 final_response = await self.base_llm.ainvoke(messages + [
                     HumanMessage(content="由于调用次数限制，请基于已有数据直接给出最终总结，不要再调用工具。")])
                 mcp_data = final_response.content
@@ -565,7 +555,6 @@ class GraphTripPlanner:
 
     from langchain_core.messages import SystemMessage, HumanMessage
 
-    # --- 全新的 Planner 提示词 ---
     PLANNER_PROMPT = """你是顶级的奢华旅行排期总监。请根据【选品专家】敲定的地点清单和【高德MCP】提供的客观环境数据，为用户制定完美且结构化的旅行计划。
 
     【核心排期原则】
@@ -576,10 +565,8 @@ class GraphTripPlanner:
     """
 
     async def _node_planner(self, state: TripGraphState) -> dict:
-        """总控节点：组装所有前置节点的数据，进行最终日程排期并应用原生纠错"""
         print("📋 [执行中] 结构化业务数据组装排期 (Planner)...")
 
-        # 1. 安全提取所有前置节点的数据
         request_obj = state['request']
         rag_knowledge = state.get('local_knowledge', '暂无私有攻略')
         mcp_data = state.get('raw_mcp_data', '暂无高德数据')
@@ -592,11 +579,9 @@ class GraphTripPlanner:
             - 选定酒店: {', '.join(pois.hotels) if pois and pois.hotels else '无'}
             """
 
-        # 2. 自动获取 Pydantic 翻译出的详细格式要求
         format_instructions = self.output_parser.get_format_instructions()
         preferences = getattr(request_obj, 'preferences', '无特别偏好')
 
-        # 3. 组装终极上下文 (Context)
         context = f"""
             【用户原始需求】
             城市: {getattr(request_obj, 'city', '')}
@@ -625,28 +610,22 @@ class GraphTripPlanner:
             {format_instructions}
             """
 
-        sys_msg = SystemMessage(content=PLANNER_PROMPT)
+        sys_msg = SystemMessage(content=self.PLANNER_PROMPT)
         user_msg = HumanMessage(content=context)
 
-        # 4. 呼叫大模型进行首次尝试
         response = await self.base_llm.ainvoke([sys_msg, user_msg])
         raw_content = response.content
 
-        # 调试输出
         print(f"\n{'=' * 20} 🕵️ [DEBUG] LLM 原始返回内容 {'=' * 20}")
         print(raw_content[:500] + "\n...\n" + raw_content[-500:] if len(raw_content) > 1000 else raw_content)
         print(f"{'=' * 60}\n")
 
         try:
-            # 第一重保障：暴力截取 + 强校验
             clean_json_str = self._extract_json_str(raw_content)
             trip_plan_obj = self.output_parser.parse(clean_json_str)
             return {"final_plan": trip_plan_obj}
 
         except Exception as e:
-            # ==========================================
-            # 💡 原生轻量纠错机制
-            # ==========================================
             print(f"   ⚠️ Planner 解析失败，原因: {str(e)}...")
             print(f"   🔧 启动原生轻量级自动纠错...")
 
@@ -676,7 +655,6 @@ class GraphTripPlanner:
         return "enrich_images"
 
     async def _node_await_refinement(self, state: TripGraphState) -> dict:
-        """暂停图执行，等待用户的精修指令"""
         print("⏸️  [等待精修] 行程已生成，图暂停，等待用户指令...")
         user_input = interrupt("等待用户精修指令")
         updated_history = list(state.get("chat_history", []))
@@ -684,7 +662,6 @@ class GraphTripPlanner:
         return {"chat_history": updated_history}
 
     async def _node_refine_agent(self, state: TripGraphState) -> dict:
-        """意图分类路由器：解析用户精修指令，决定从哪个节点重新执行"""
         print("🎯 [精修路由] 正在分析用户意图...")
         chat_history = state.get("chat_history", [])
         latest_message = chat_history[-1].content if chat_history else ""
@@ -732,13 +709,11 @@ class GraphTripPlanner:
     async def _node_image_enricher(self, state: TripGraphState) -> dict:
         print("🎨 [视觉包装节点] 行程已定稿，正在为景点和城市拉取高清配图...")
         import aiohttp,asyncio
-        # 1. 获取最终计划
+
         final_plan = state.get('final_plan')
         if not final_plan:
             return {"final_plan": {}}
 
-        # 💡 核心修复：如果是 Pydantic 对象，将它转回字典
-        # 兼容 Pydantic v1 (dict) 和 v2 (model_dump)
         if hasattr(final_plan, 'model_dump'):
             plan_dict = final_plan.model_dump()
         elif hasattr(final_plan, 'dict'):
@@ -746,19 +721,15 @@ class GraphTripPlanner:
         elif isinstance(final_plan, dict):
             plan_dict = final_plan
         else:
-            plan_dict = {}  # 兜底
-
-        # --- 以下代码将 final_plan 替换为 plan_dict ---
+            plan_dict = {}
 
         unsplash_client_id = os.getenv("UNSPLASH_ACCESS_KEY", "你的默认KEY")
 
         async def fetch_image(session, query):
-            # ... (保持你之前的 fetch_image 逻辑不变) ...
             return "https://images.unsplash.com/photo-1488085061387-422e29b40080?q=80&w=800&auto=format&fit=crop"
 
         async with aiohttp.ClientSession() as session:
             tasks = []
-            # 💡 注意这里都换成了 plan_dict
             for day in plan_dict.get('days', []):
                 for attraction in day.get('attractions', []):
                     query = f"{plan_dict.get('city', '')} {attraction.get('name', '')}"
@@ -774,9 +745,8 @@ class GraphTripPlanner:
                         url_index += 1
 
         print("   ✅ 配图完成！")
-
-        # 将塞满图片的字典返回给状态机
         return {"final_plan": plan_dict}
+
     # --- 对外接口 ---
     async def plan_trip(self, request: TripRequest, session_id: str) -> dict:
         """首次规划，图执行到 await_refinement 节点时暂停并返回"""
@@ -800,12 +770,20 @@ class GraphTripPlanner:
                 chat_history=[HumanMessage(content=f"请帮我规划{request.city}的旅行")],
                 spending_tier=request.spending_tier,
                 resume_from="",
+                critic_scores=None  # 新增初始化
             )
 
             config = {"configurable": {"thread_id": session_id}}
             result = await self.app.ainvoke(initial_state, config=config)
             print("✅ 首次规划完成，图已暂停等待精修。")
-            return {"session_id": session_id, "plan": result.get("final_plan")}
+
+            # --- 新增：提取扩充字段 ---
+            return {
+                "session_id": session_id,
+                "plan": result.get("final_plan"),
+                "critic_scores": result.get("critic_scores"),
+                "consumption_tier": result.get("spending_tier")
+            }
 
         except Exception as e:
             print(f"❌ LangGraph 执行失败: {str(e)}")
@@ -817,7 +795,14 @@ class GraphTripPlanner:
             print(f"\n🔄 [精修] session={session_id}, 消息='{user_message}'")
             config = {"configurable": {"thread_id": session_id}}
             result = await self.app.ainvoke(Command(resume=user_message), config=config)
-            return {"session_id": session_id, "plan": result.get("final_plan")}
+
+            # --- 新增：提取扩充字段 ---
+            return {
+                "session_id": session_id,
+                "plan": result.get("final_plan"),
+                "critic_scores": result.get("critic_scores"),
+                "consumption_tier": result.get("spending_tier")
+            }
         except Exception as e:
             print(f"❌ 精修失败: {str(e)}")
             raise e

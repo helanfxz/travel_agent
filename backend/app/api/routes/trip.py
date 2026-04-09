@@ -25,7 +25,9 @@ async def plan_trip(request: TripRequest):
             "success": True,
             "message": "旅行计划生成成功",
             "session_id": result["session_id"],
-            "data": result["plan"]
+            "data": result["plan"],
+            "critic_scores": result.get("critic_scores"),
+            "consumption_tier": result.get("consumption_tier")
         }
     except Exception as e:
         print(f"❌ 生成旅行计划失败: {str(e)}")
@@ -49,7 +51,9 @@ async def refine_trip(req: RefineRequest):
             "success": True,
             "message": "精修完成",
             "session_id": result["session_id"],
-            "data": result["plan"]
+            "data": result["plan"],
+            "critic_scores": result.get("critic_scores"),
+            "consumption_tier": result.get("consumption_tier")
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"精修失败: {str(e)}")

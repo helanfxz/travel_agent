@@ -300,7 +300,7 @@ const handleSubmit = async () => {
 
     if (response.success && response.data) {
       // 保存到sessionStorage
-      sessionStorage.setItem('tripPlan', JSON.stringify(response.data))
+      sessionStorage.setItem('tripResponse', JSON.stringify(response))
 
       message.success('旅行计划生成成功!')
 
