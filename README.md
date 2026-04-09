@@ -1,212 +1,91 @@
-# HelloAgents智能旅行助手 🌍✈️
+🌍 AI 奢华旅行规划师 (AI Travel Agent)
+基于 LangGraph 多智能体架构构建的智能旅行规划系统。系统不仅能根据用户的偏好生成结构化的旅行计划，还能通过高德 MCP (Model Context Protocol) 动态拉取实时地理与天气数据，结合本地私有知识库 (RAG) 提供独家避坑指南，并支持**多轮对话（Human-in-the-loop）**对行程进行细粒度精修。
 
-基于HelloAgents框架构建的智能旅行规划助手,集成高德地图MCP服务,提供个性化的旅行计划生成。
+✨ 核心特性
+🧠 多智能体协同架构 (LangGraph)：将复杂的旅行规划拆分为本地向导、选品专家、排期总监、质检架构师等多个 Agent 节点，各司其职，有效降低了大模型的幻觉。
 
-## ✨ 功能特点
+🔍 原生轻量级自动纠错与质检 (Critic)：内置 AI 质检总监，对生成的行程进行“地理合理性”、“预算匹配度”和“偏好满足度”打分。若不达标，系统会在后台自动打回重做。
 
-- 🤖 **AI驱动的旅行规划**: 基于HelloAgents框架的SimpleAgent,智能生成详细的多日旅程
-- 🗺️ **高德地图集成**: 通过MCP协议接入高德地图服务,支持景点搜索、路线规划、天气查询
-- 🧠 **智能工具调用**: Agent自动调用高德地图MCP工具,获取实时POI、路线和天气信息
-- 🎨 **现代化前端**: Vue3 + TypeScript + Vite,响应式设计,流畅的用户体验
-- 📱 **完整功能**: 包含住宿、交通、餐饮和景点游览时间推荐
+🌐 高德动态工具发现 (MCP)：系统启动时动态向高德 MCP 服务器拉取工具菜单（查天气、查经纬度、查路线），并将原生 API 转换为大模型可用的 Tool Calling 格式。
 
-## 🏗️ 技术栈
+💬 人类在环精修 (Human-in-the-loop)：生成初步计划后，图引擎会自动休眠。用户可以在前端通过自然语言（如：“酒店太贵了换快捷”、“第二天太累了”）唤醒图引擎，路由 Agent 会精准分析意图并只重跑必要的节点。
 
-### 后端
-- **框架**: HelloAgents (基于SimpleAgent)
-- **API**: FastAPI
-- **MCP工具**: amap-mcp-server (高德地图)
-- **LLM**: 支持多种LLM提供商(OpenAI, DeepSeek等)
+📚 双轨记忆系统：
 
-### 前端
-- **框架**: Vue 3 + TypeScript
-- **构建工具**: Vite
-- **UI组件库**: Ant Design Vue
-- **地图服务**: 高德地图 JavaScript API
-- **HTTP客户端**: Axios
+语义记忆 (Qdrant RAG)：本地专家私有攻略库，提取独家避坑锦囊。
 
-## 📁 项目结构
+情景记忆 (Episodic Memory)：记录用户的历史评价与教训（如曾对某地差评），在下次规划时严格规避。
 
-```
-helloagents-trip-planner/
-├── backend/                    # 后端服务
-│   ├── app/
-│   │   ├── agents/            # Agent实现
-│   │   │   └── trip_planner_agent.py
-│   │   ├── api/               # FastAPI路由
-│   │   │   ├── main.py
-│   │   │   └── routes/
-│   │   │       ├── trip.py
-│   │   │       └── map.py
-│   │   ├── services/          # 服务层
-│   │   │   ├── amap_service.py
-│   │   │   └── llm_service.py
-│   │   ├── models/            # 数据模型
-│   │   │   └── schemas.py
-│   │   └── config.py          # 配置管理
-│   ├── requirements.txt
-│   ├── .env.example
-│   └── .gitignore
-├── frontend/                   # 前端应用
-│   ├── src/
-│   │   ├── components/        # Vue组件
-│   │   ├── services/          # API服务
-│   │   ├── types/             # TypeScript类型
-│   │   └── views/             # 页面视图
-│   ├── package.json
-│   └── vite.config.ts
-└── README.md
-```
+🏗️ 系统架构
+核心节点流转 (StateGraph)
+rag_expert：重写用户查询，检索本地攻略与用户历史教训。
 
-## 🚀 快速开始
+poi_selector：选品专家，结合偏好与攻略，敲定具体的景点、餐厅、酒店实体。
 
-### 前提条件
+gather_information：高德数据收集员，循环调用 MCP 工具补充经纬度与客观信息。
 
-- Python 3.10+
-- Node.js 16+
-- 高德地图API密钥 (Web服务API和Web端(JS API))
-- LLM API密钥 (OpenAI/DeepSeek等)
+master_planner：排期总监，结合上述所有客观数据与私有情报，进行结构化业务组装。
 
-### 后端安装
+qa_audit：质检总监，进行打分审计。如果不合格 (should_revise=True)，携带修改意见路由回 poi_selector。
 
-1. 进入后端目录
-```bash
+image_enrich：视觉包装节点，为敲定的景点拉取高清无版权配图。
+
+await_refinement：中断节点，返回当前计划并休眠，等待用户前端聊天框的进一步指令。
+
+refine_agent：意图分类器，接收用户指令并决定图的重跑起点（如：改变预算、增删景点、全盘重做）。
+
+技术栈
+后端：FastAPI, LangGraph, LangChain, Qdrant (向量数据库), aiohttp
+
+前端：Vue 3, TypeScript, Vite, Ant Design Vue, 高德地图 JSAPI
+
+大模型驱动：推荐使用 硅基流动 (SiliconFlow)，完美支持 OpenAI API 格式与多轮 Tool Calling。
+
+🚀 快速启动
+1. 环境配置
+在 backend 目录下创建 .env 文件，并严格按照以下格式配置（注意：使用第三方兼容接口时，BASE_URL 严禁带 /chat/completions 后缀）：
+
+Code snippet
+# 大模型配置 (推荐使用硅基流动)
+LLM_BASE_URL=https://api.siliconflow.cn/v1
+LLM_API_KEY=sk-你的硅基流动API_KEY
+# 主力模型，必须支持 Function Calling (Tool Calling)
+LLM_MODEL_ID=Pro/MiniMaxAI/MiniMax-M2.5 
+
+# 高德 MCP API 密钥 (用于获取天气、地理位置)
+AMAP_API_KEY=你的高德应用密钥
+
+# Unsplash API (用于获取高清配图，可选)
+UNSPLASH_ACCESS_KEY=你的Unsplash_KEY
+2. 启动后端服务 (FastAPI)
+后端使用了异步高并发架构，确保 Python 版本 >= 3.10。
+
+Bash
 cd backend
-```
 
-2. 创建虚拟环境
-```bash
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-```
-
-3. 安装依赖
-```bash
+# 安装依赖 (建议使用虚拟环境)
 pip install -r requirements.txt
-```
 
-4. 配置环境变量
-```bash
-cp .env.example .env
-# 编辑.env文件,填入你的API密钥
-```
-
-5. 启动后端服务
-```bash
+# 启动服务 (默认运行在 8000 端口)
 uvicorn app.api.main:app --reload --host 0.0.0.0 --port 8000
-```
+3. 启动前端服务 (Vue 3)
+确保本地已安装 Node.js (>= 16.x)。前端环境变量在 frontend/.env 中配置了后端基础地址及高德地图 Web JS Key。
 
-### 前端安装
-
-1. 进入前端目录
-```bash
+Bash
 cd frontend
-```
 
-2. 安装依赖
-```bash
+# 安装依赖
 npm install
-```
 
-3. 配置环境变量
-```bash
-# 创建.env文件, 填入高德地图Web API Key 和 Web端JS API Key
-cp .env.example .env
-```
-
-4. 启动开发服务器
-```bash
+# 启动开发服务器 (默认运行在 5173 端口)
 npm run dev
-```
+🎮 使用指南
+首次生成：打开前端页面，输入目的地（如：上海）、日期、预算层级（如：舒适型）及额外要求。
 
-5. 打开浏览器访问 `http://localhost:5173`
+查看结果与质检报告：系统生成完毕后，页面将展示结构化行程、交互式地图路线、天气预测，以及 AI 架构师的质检打分报告（地理、预算、偏好三个维度）。
 
-## 📝 使用指南
+多轮精修：如果对行程不满意，直接在页面底部的悬浮输入框中发送自然语言（例如：“第二天行程太紧了，删掉一个景点，并给我换成奢侈型的五星级酒店”）。
 
-1. 在首页填写旅行信息:
-   - 目的地城市
-   - 旅行日期和天数
-   - 交通方式偏好
-   - 住宿偏好
-   - 旅行风格标签
+动态重推演：前端会显示加载遮罩，后端唤醒 LangGraph，局部修改并重新排期，完成后页面无缝刷新。
 
-2. 点击"生成旅行计划"按钮
-
-3. 系统将:
-   - 调用HelloAgents Agent生成初步计划
-   - Agent自动调用高德地图MCP工具搜索景点
-   - Agent获取天气信息和路线规划
-   - 整合所有信息生成完整行程
-
-4. 查看结果:
-   - 每日详细行程
-   - 景点信息与地图标记
-   - 交通路线规划
-   - 天气预报
-   - 餐饮推荐
-
-## 🔧 核心实现
-
-### HelloAgents Agent集成
-
-```python
-from hello_agents import SimpleAgent, HelloAgentsLLM
-from hello_agents.tools import MCPTool
-
-# 创建高德地图MCP工具
-amap_tool = MCPTool(
-    name="amap",
-    server_command=["uvx", "amap-mcp-server"],
-    env={"AMAP_MAPS_API_KEY": "your_api_key"},
-    auto_expand=True
-)
-
-# 创建旅行规划Agent
-agent = SimpleAgent(
-    name="旅行规划助手",
-    llm=HelloAgentsLLM(),
-    system_prompt="你是一个专业的旅行规划助手..."
-)
-
-# 添加工具
-agent.add_tool(amap_tool)
-```
-
-### MCP工具调用
-
-Agent可以自动调用以下高德地图MCP工具:
-- `maps_text_search`: 搜索景点POI
-- `maps_weather`: 查询天气
-- `maps_direction_walking_by_address`: 步行路线规划
-- `maps_direction_driving_by_address`: 驾车路线规划
-- `maps_direction_transit_integrated_by_address`: 公共交通路线规划
-
-## 📄 API文档
-
-启动后端服务后,访问 `http://localhost:8000/docs` 查看完整的API文档。
-
-主要端点:
-- `POST /api/trip/plan` - 生成旅行计划
-- `GET /api/map/poi` - 搜索POI
-- `GET /api/map/weather` - 查询天气
-- `POST /api/map/route` - 规划路线
-
-## 🤝 贡献指南
-
-欢迎提交Pull Request或Issue!
-
-## 📜 开源协议
-
-CC BY-NC-SA 4.0
-
-## 🙏 致谢
-
-- [HelloAgents](https://github.com/datawhalechina/Hello-Agents) - 智能体教程
-- [HelloAgents框架](https://github.com/jjyaoao/HelloAgents) - 智能体框架
-- [高德地图开放平台](https://lbs.amap.com/) - 地图服务
-- [amap-mcp-server](https://github.com/sugarforever/amap-mcp-server) - 高德地图MCP服务器
-
----
-
-**HelloAgents智能旅行助手** - 让旅行计划变得简单而智能 🌈
-
+导出计划：点击顶部菜单，支持一键将当前完美行程导出为高清长图或 PDF。
