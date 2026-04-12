@@ -221,8 +221,16 @@ class GraphTripPlanner:
         except Exception:
             search_queries = [f"{city} 旅游攻略 避坑指南 {prefs} {free_text}"]
 
-        chunks = [self.semantic_memory.search_knowledge(q, k=2) for q in search_queries]
-        rag_knowledge = "\n".join([c for c in chunks if c])
+        results = await asyncio.gather(
+            *[self.semantic_memory.search_knowledge_async(q, k=2) for q in search_queries]
+        )
+        seen_ids, unique_chunks = set(), []
+        for query_result in results:
+            for doc_id, content in query_result:
+                if doc_id not in seen_ids:
+                    seen_ids.add(doc_id)
+                    unique_chunks.append(content)
+        rag_knowledge = "\n\n".join(unique_chunks)
 
         return {"rag_knowledge": rag_knowledge, "user_memory": user_memory}
 

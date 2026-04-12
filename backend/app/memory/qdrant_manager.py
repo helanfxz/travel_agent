@@ -66,3 +66,8 @@ class QdrantSemanticMemory:
         """语义检索：根据查询语句找出最相关的 K 条攻略"""
         docs = self.vector_store.similarity_search(query, k=k)
         return "\n\n".join([doc.page_content for doc in docs])
+
+    async def search_knowledge_async(self, query: str, k: int = 3):
+        """异步语义检索，返回 (doc_id, page_content) 列表"""
+        docs = await self.vector_store.asimilarity_search(query, k=k)
+        return [(doc.metadata.get("_id", doc.page_content), doc.page_content) for doc in docs]
